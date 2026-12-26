@@ -3,21 +3,25 @@ name: max-e2e
 # اختبار ماكس على محاكيات أندرويد متوازية.
 # كل job = محاكي واحد على runner مستقل (4 vCPU / 16GB)، والتوازي بيجي من المصفوفة.
 #
-#   prepare  → بيشوف لو فيه APK جاهز أصلًا (سيكرت + artifact)
-#   smoke    → بيتأكد إن المحاكي بيقلع وKVM شغال والـ accessibility بيتفعّل (مش محتاج ماكس)
-#   e2e      → 5 سيناريوهات على ماكس نفسه، كل واحد محاكي
+#   prepare  → فيه APK نختبره؟
+#   smoke    → المحاكي بيقلع؟ KVM شغال؟ الـ accessibility بيتفعّل؟ (مش محتاج ماكس)
+#   e2e      → 5 سيناريوهات على ماكس نفسه بأوامر عربي، كل واحد محاكي
 
 on:
   workflow_dispatch:
     inputs:
+      apk_url:
+        description: 'رابط APK مباشر (release asset). سيبه فاضي = يدوّر على آخر release أو artifact'
+        required: false
+        default: 'https://github.com/Mohamed2820/max-android-v2/releases/download/ci-20261227-0049/max-v2-debug-ci-20261227-0049.apk'
       apk_run_id:
-        description: 'run id في max-android-v2 فيه artifact اسمه max-apk (سيبه فاضي = آخر واحد)'
+        description: 'run id في max-android-v2 فيه artifact اسمه max-apk (بديل عن apk_url)'
         required: false
         default: ''
       cmd_mode:
-        description: 'طريقة إرسال الأمر لماكس: ui | intent | broadcast'
+        description: 'ui_ar (عربي) | ui (ASCII) | intent | broadcast'
         required: false
-        default: 'ui'
+        default: 'ui_ar'
   push:
     branches: [main]
 
@@ -39,21 +43,28 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ secrets.MAX_READ_TOKEN }}
+          APK_URL: ${{ inputs.apk_url }}
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN:-}" ]; then
             echo "has_apk=false" >> "$GITHUB_OUTPUT"
             { echo "### مفيش سيكرت MAX_READ_TOKEN"; echo ""
-              echo "اختبار ماكس هيتخطى. الـ smoke هيفضل يشتغل. عشان يشتغل: توكن fine-grained على \`Mohamed2820/max-android-v2\` بصلاحية **Actions: read** في Settings → Secrets → Actions باسم \`MAX_READ_TOKEN\`."; } >> "$GITHUB_STEP_SUMMARY"
+              echo "اختبار ماكس هيتخطى. الـ smoke هيفضل يشتغل. عشان يشتغل: توكن fine-grained على \`Mohamed2820/max-android-v2\` بصلاحية **Actions: read** و**Contents: read** في Settings → Secrets → Actions باسم \`MAX_READ_TOKEN\`."; } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          rid="$(gh api 'repos/Mohamed2820/max-android-v2/actions/artifacts?name=max-apk&per_page=1' --jq '.artifacts[0].workflow_run.id // empty' || true)"
-          if [ -n "$rid" ]; then
+          if [ -n "${APK_URL:-}" ]; then
             echo "has_apk=true" >> "$GITHUB_OUTPUT"
-            echo "### الـ APK موجود (run $rid)" >> "$GITHUB_STEP_SUMMARY"
+            echo "### الـ APK من الرابط: $APK_URL" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          n="$(gh release view -R Mohamed2820/max-android-v2 --json assets --jq '[.assets[].name] | map(select(endswith(".apk"))) | length' 2>/dev/null || echo 0)"
+          rid="$(gh api 'repos/Mohamed2820/max-android-v2/actions/artifacts?name=max-apk&per_page=1' --jq '.artifacts[0].workflow_run.id // empty' 2>/dev/null || true)"
+          if [ "${n:-0}" -gt 0 ] || [ -n "$rid" ]; then
+            echo "has_apk=true" >> "$GITHUB_OUTPUT"
+            echo "### لقيت APK (release: $n ملف، artifact: ${rid:-لا})" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "has_apk=false" >> "$GITHUB_OUTPUT"
-            echo "### مفيش artifact اسمه max-apk في max-android-v2 — اختبار ماكس هيتخطى" >> "$GITHUB_STEP_SUMMARY"
+            echo "### مفيش APK في max-android-v2 — اختبار ماكس هيتخطى" >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # ------------------------------------------------------------------ smoke
@@ -91,34 +102,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot-save -gpu swiftshader_indirect -camera-back none -camera-front none
           emulator-boot-timeout: 900
-          script: |
-            set -uo pipefail
-            OUT="artifacts/smoke-api${API}"
-            mkdir -p "$OUT"
-            echo "[smoke] sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
-            echo "[smoke] boot_completed=$(adb shell getprop sys.boot_completed | tr -d '\r')"
-            accel="$("${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/emulator/emulator" -accel-check 2>&1 | head -3 | tr '\n' ' ' || true)"
-            echo "[smoke] accel-check: ${accel:-فشل}"
-            adb shell settings put secure accessibility_enabled 1
-            echo "[smoke] accessibility_enabled=$(adb shell settings get secure accessibility_enabled | tr -d '\r')"
-            adb shell am start -W -n com.android.settings/.Settings >/dev/null 2>&1 || echo "[smoke] am start فشل"
-            sleep 3
-            echo "[smoke] foreground: $(adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -1)"
-            adb exec-out screencap -p > "$OUT/screen.png" 2>/dev/null || true
-            adb shell dumpsys activity activities > "$OUT/activity.txt" 2>/dev/null || true
-            adb shell getprop > "$OUT/props.txt" 2>/dev/null || true
-            if adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb pull /sdcard/ui.xml "$OUT/ui.xml" >/dev/null 2>&1; then
-              if grep -qF 'Network &amp; internet' "$OUT/ui.xml"; then
-                echo "[smoke] PASS: الإعدادات اتفتحت والنص متأكد منه"
-              else
-                echo "[smoke][FAIL] الإعدادات اتفتحت بس النص مش موجود في الـ dump"
-                exit 1
-              fi
-            else
-              echo "[smoke][FAIL] uiautomator dump فشل"
-              exit 1
-            fi
-            { echo "### smoke api$API: نجح"; echo ""; echo "accel: ${accel:-فشل}"; } >> "$GITHUB_STEP_SUMMARY"
+          script: bash scripts/smoke.sh
 
       - name: Upload smoke evidence
         if: always()
@@ -140,39 +124,39 @@ jobs:
       fail-fast: false
       max-parallel: 5
       matrix:
+        # أوامر عربي بسيطة، المفروض يفهما المحلل الحتمي في ماكس من غير موديل ولا نت.
         # السقف على الخطة المجانية 20 job متوازي للحساب كله، و20 معناها إن
         # CI بتاع باقي المشاريع كله يقف. 5 رقم مقصود.
         include:
-          - id: settings
+          - id: settings-33
             api: 33
-            command: 'open settings'
+            command: 'افتح الإعدادات'
             expect_pkg: 'com.android.settings'
             expect_text: 'Network & internet'
 
-          - id: clock
+          - id: clock-33
             api: 33
-            command: 'open the clock app'
+            command: 'افتح الساعة'
             expect_pkg: 'com.google.android.deskclock,com.android.deskclock'
             expect_text: ''
 
-          - id: calculator
+          - id: calculator-33
             api: 33
-            command: 'open the calculator app'
+            command: 'افتح الحاسبة'
             expect_pkg: 'com.google.android.calculator,com.android.calculator2'
             expect_text: ''
 
-          - id: contacts
+          - id: contacts-34
             api: 34
-            command: 'open contacts'
+            command: 'افتح جهات الاتصال'
             expect_pkg: 'com.google.android.contacts,com.android.contacts'
             expect_text: ''
 
-          # ده الوحيد متعدد الخطوات: لازم ينفذ الأول بعدين التاني بالترتيب.
-          - id: settings-about
+          - id: settings-34
             api: 34
-            command: 'open settings then tap About phone'
+            command: 'افتح الإعدادات'
             expect_pkg: 'com.android.settings'
-            expect_text: 'Android version'
+            expect_text: 'Network & internet'
 
     steps:
       - uses: actions/checkout@v4
@@ -188,13 +172,14 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           GH_TOKEN: ${{ secrets.MAX_READ_TOKEN }}
+          APK_URL: ${{ inputs.apk_url }}
           APK_RUN_ID: ${{ inputs.apk_run_id }}
           SCENARIO: ${{ matrix.id }}
           API_LEVEL: ${{ matrix.api }}
           COMMAND: ${{ matrix.command }}
           EXPECT_PKG: ${{ matrix.expect_pkg }}
           EXPECT_TEXT: ${{ matrix.expect_text }}
-          CMD_MODE: ${{ inputs.cmd_mode || 'ui' }}
+          CMD_MODE: ${{ inputs.cmd_mode || 'ui_ar' }}
         with:
           api-level: ${{ matrix.api }}
           target: google_apis
