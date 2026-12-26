@@ -34,7 +34,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   # ---------------------------------------------------------------- prepare
@@ -212,6 +212,29 @@ jobs:
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot-save -gpu swiftshader_indirect -camera-back none -camera-front none
           emulator-boot-timeout: 900
           script: bash scripts/e2e.sh
+
+      - name: Commit failure screenshots as base64
+        if: failure()
+        run: |
+          set -uo pipefail
+          BR="evidence-${GITHUB_RUN_ID}-${{ matrix.id }}"
+          git config user.name "max-e2e-bot"
+          git config user.email "max-e2e-bot@users.noreply.github.com"
+          git checkout -b "$BR"
+          mkdir -p evidence
+          n=0
+          for f in artifacts/*/*.png; do
+            [ -f "$f" ] || continue
+            base64 -w0 "$f" > "evidence/$(basename "$(dirname "$f")")-$(basename "$f").b64"
+            n=$((n+1))
+          done
+          echo "صور محفوظة: $n"
+          if [ "$n" -gt 0 ]; then
+            git add evidence
+            git commit -m "evidence ${GITHUB_RUN_ID} ${{ matrix.id }}" >/dev/null || true
+            git push -u origin "$BR" || echo "push فشل — الصور موجودة في الـ artifacts برضه"
+            { echo "### صور الفشل"; echo ""; echo "\`$BR\` (ملفات \`.b64\` في \`evidence/\`)"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload evidence
         if: always()
