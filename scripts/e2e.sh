@@ -297,6 +297,36 @@ PYEOF
     echo '```'
   } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
+  # 6) كارت «المحرك»: بندوس «اختبر المحرك» وبنقرا السطر اللي بيطلع بعده.
+  #     لو مفيش موديل، التطبيق المفروض يقول «مفيش موديل: استورد GGUF من الإعدادات.»
+  #     وده نتيجة صحيحة — تسجيل إن التطبيق بيقول الحقيقة، مش فشل.
+  engine_line="(مالقيتش زرار «اختبر المحرك»)"
+  xy="$(tap_text "$OUT/sc-4.xml" "اختبر المحرك" exact || true)"
+  if [ -n "$xy" ]; then
+    log "6) بندوس «اختبر المحرك»"
+    adb shell input tap $xy
+    sleep 20
+    if ui_dump "$OUT/sc-5.xml"; then
+      xml_texts "$OUT/sc-5.xml" > "$OUT/sc-5.txt"
+      engine_line="$(grep -E 'موديل|GGUF|المحرك|توكن|ثانية|فشل|خطأ|غير متاح' "$OUT/sc-5.txt" | tr '\n' ' | ' || true)"
+      [ -n "$engine_line" ] || engine_line="(مفيش سطر نتيجة واضح بعد «اختبر المحرك»)"
+    else
+      engine_line="(مش قادر أقرا الشاشة بعد «اختبر المحرك»)"
+    fi
+  else
+    log "6) مفيش زرار «اختبر المحرك» على الشاشة — بنسجّل ده وبنكمل"
+  fi
+  log "نتيجة المحرك: $engine_line"
+  {
+    echo ""
+    echo "**المحرك:** $engine_line"
+    echo ""
+    echo "**نصوص شاشة المحرك:**"
+    echo '```'
+    cat "$OUT/sc-5.txt" 2>/dev/null | head -30
+    echo '```'
+  } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
   [ "${tamam:-0}" -gt 0 ] || fail "مفيش ولا شيب «تمام» — يعني كل القدرات ناقصة أو الفحص ماشتغلش. النصوص محفوظة في sc-4.txt"
   collect
   log "PASS (selfcheck): $tamam قدرة «تمام»"
