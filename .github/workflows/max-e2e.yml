@@ -13,7 +13,7 @@ on:
       apk_url:
         description: 'رابط APK مباشر (release asset). سيبه فاضي = يدوّر على آخر release أو artifact'
         required: false
-        default: 'https://github.com/Mohamed2820/max-android-v2/releases/download/ci-20261227-0049/max-v2-debug-ci-20261227-0049.apk'
+        default: 'https://github.com/Mohamed2820/max-android-v2/releases/download/ci-20261227-0052/max-v2-debug-ci-20261227-0052.apk'
       apk_run_id:
         description: 'run id في max-android-v2 فيه artifact اسمه max-apk (بديل عن apk_url)'
         required: false
@@ -158,6 +158,14 @@ jobs:
             expect_pkg: 'com.android.settings'
             expect_text: 'Network & internet'
 
+          # بيقرا شاشة «الفحص الذاتي» جوه ماكس نفسه.
+          - id: selfcheck
+            api: 34
+            mode: selfcheck
+            command: 'selfcheck'
+            expect_pkg: 'ai.max.agent.debug'
+            expect_text: ''
+
     steps:
       - uses: actions/checkout@v4
 
@@ -179,7 +187,7 @@ jobs:
           COMMAND: ${{ matrix.command }}
           EXPECT_PKG: ${{ matrix.expect_pkg }}
           EXPECT_TEXT: ${{ matrix.expect_text }}
-          CMD_MODE: ${{ inputs.cmd_mode || 'ui_ar' }}
+          CMD_MODE: ${{ matrix.mode || inputs.cmd_mode || 'ui_ar' }}
         with:
           api-level: ${{ matrix.api }}
           target: google_apis
