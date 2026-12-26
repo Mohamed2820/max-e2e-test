@@ -162,6 +162,14 @@ jobs:
             expect_pkg: 'com.android.settings'
             expect_text: 'Network & internet'
 
+          # أهم سيناريو: أمر لتطبيق مش متثبت — لازم يرفض، وممنوع «تم» أو ✓.
+          - id: refusal
+            api: 33
+            mode: refusal
+            command: 'افتح تليجرام'
+            expect_pkg: 'ai.max.agent.debug'
+            expect_text: ''
+
           # بيقرا شاشة «الفحص الذاتي» جوه ماكس نفسه.
           - id: selfcheck
             api: 34
