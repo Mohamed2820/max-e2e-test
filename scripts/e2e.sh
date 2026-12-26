@@ -214,6 +214,95 @@ adb shell monkey -p "$MAX_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 
 sleep 6
 fg_pkg | grep -q "^$MAX_PKG$" || warn "ماكس مش في المقدمة بعد الفتح (اللي في المقدمة: $(fg_pkg || echo غير معروف))"
 
+# ---------- 6.5) وضع الفحص الذاتي: نقرا شاشة «الفحص الذاتي» جوه ماكس ----------
+# الخطوات من اللي بيبني التطبيق، مش تخمين:
+#   زرار «☰» (U+2630) في الشريط العلوي → عنصر «الفحص الذاتي» في الدرج (مطابقة بالحرف)
+#   → نتأكد إن العنوان بقى «الفحص الذاتي» → «شغّل الفحص» → نقرا الشيبس.
+# الشيبس هي «تمام» / «ناقص» / «معلومة». النجاح = وجود «تمام»، مش غياب «غير متاح».
+if [ "$CMD_MODE" = "selfcheck" ]; then
+  ui_dump() {
+    rm -f "$1"
+    for _ in 1 2 3; do
+      if adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 \
+         && adb pull /sdcard/ui.xml "$1" >/dev/null 2>&1 && [ -s "$1" ]; then return 0; fi
+      sleep 2
+    done
+    return 1
+  }
+  xml_texts() {
+    python3 - "$1" <<'PYEOF'
+import re,sys
+x=open(sys.argv[1],encoding='utf-8',errors='replace').read()
+seen=[]
+for m in re.finditer(r'(?:text|content-desc)="([^"]*)"', x):
+    v=m.group(1).replace('&amp;','&').replace('&lt;','<').replace('&gt;','>').strip()
+    if v and v not in seen: seen.append(v)
+print('\n'.join(seen))
+PYEOF
+  }
+  tap_text() {  # $1=xml $2=text $3=exact|contains
+    python3 - "$1" "$2" "$3" <<'PYEOF'
+import re,sys
+x=open(sys.argv[1],encoding='utf-8',errors='replace').read()
+want=sys.argv[2]; mode=sys.argv[3]
+for m in re.finditer(r'<node[^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
+    txt=m.group(1).replace('&amp;','&').strip()
+    hit = (txt==want) if mode=='exact' else (want in txt)
+    if hit:
+        x1,y1,x2,y2=map(int,m.groups()[1:]); print((x1+x2)//2,(y1+y2)//2); sys.exit(0)
+sys.exit(1)
+PYEOF
+  }
+
+  log "1) بنفتح الدرج بزرار «☰»"
+  ui_dump "$OUT/sc-1.xml" || fail "مش قادر أقرا شاشة ماكس"
+  xml_texts "$OUT/sc-1.xml" > "$OUT/sc-1.txt"
+  xy="$(tap_text "$OUT/sc-1.xml" "☰" exact || true)"
+  [ -n "$xy" ] || fail "مالقيتش زرار «☰» على شاشة ماكس. النصوص اللي على الشاشة محفوظة في sc-1.txt"
+  adb shell input tap $xy; sleep 2
+
+  log "2) بندوس «الفحص الذاتي» (مطابقة بالحرف)"
+  ui_dump "$OUT/sc-2.xml" || fail "مش قادر أقرا الدرج"
+  xml_texts "$OUT/sc-2.xml" > "$OUT/sc-2.txt"
+  xy="$(tap_text "$OUT/sc-2.xml" "الفحص الذاتي" exact || true)"
+  [ -n "$xy" ] || fail "مالقيتش «الفحص الذاتي» في الدرج (بالظبط). النصوص محفوظة في sc-2.txt"
+  adb shell input tap $xy; sleep 3
+
+  log "3) بنتأكد إن العنوان بقى «الفحص الذاتي»"
+  ui_dump "$OUT/sc-3.xml" || fail "مش قادر أقرا شاشة الفحص"
+  xml_texts "$OUT/sc-3.xml" > "$OUT/sc-3.txt"
+  grep -qx "الفحص الذاتي" "$OUT/sc-3.txt" || fail "عنوان الشاشة مش «الفحص الذاتي» — يمكن فتحنا شاشة تانية"
+
+  log "4) بندوس «شغّل الفحص»"
+  xy="$(tap_text "$OUT/sc-3.xml" "شغّل الفحص" exact || true)"
+  [ -n "$xy" ] || fail "مالقيتش زرار «شغّل الفحص»"
+  adb shell input tap $xy
+  sleep 12
+
+  log "5) بنقرا النتايج"
+  ui_dump "$OUT/sc-4.xml" || fail "مش قادر أقرا نتايج الفحص"
+  xml_texts "$OUT/sc-4.xml" > "$OUT/sc-4.txt"
+  total=$(grep -c . "$OUT/sc-4.txt" || true)
+  tamam=$(grep -cx "تمام" "$OUT/sc-4.txt" || true)
+  naqes=$(grep -cx "ناقص" "$OUT/sc-4.txt" || true)
+  log "عناصر: $total | «تمام»: $tamam | «ناقص»: $naqes"
+
+  {
+    echo "### الفحص الذاتي على المحاكي (api $API_LEVEL)"
+    echo ""
+    echo "«تمام»: $tamam · «ناقص»: $naqes · إجمالي النصوص: $total"
+    echo ""
+    echo '```'
+    cat "$OUT/sc-4.txt"
+    echo '```'
+  } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  [ "${tamam:-0}" -gt 0 ] || fail "مفيش ولا شيب «تمام» — يعني كل القدرات ناقصة أو الفحص ماشتغلش. النصوص محفوظة في sc-4.txt"
+  collect
+  log "PASS (selfcheck): $tamam قدرة «تمام»"
+  exit 0
+fi
+
 # ---------- 7) ابعت الأمر ----------
 case "$CMD_MODE" in
   ui_ar|ui)
