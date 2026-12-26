@@ -13,7 +13,7 @@ on:
       apk_url:
         description: 'رابط APK مباشر (release asset). سيبه فاضي = يدوّر على آخر release أو artifact'
         required: false
-        default: 'https://github.com/Mohamed2820/max-android-v2/releases/download/ci-20261227-0121/max-debug-ci-20261227-0121.apk'
+        default: 'https://github.com/Mohamed2820/max-android-v2/releases/download/ci-20261227-0134/max-debug-ci-20261227-0134.apk'
       apk_run_id:
         description: 'run id في max-android-v2 فيه artifact اسمه max-apk (بديل عن apk_url)'
         required: false
@@ -21,7 +21,7 @@ on:
       apk_sha256:
         description: 'sha256 للـ APK (سيبه فاضي لتخطي التحقق)'
         required: false
-        default: '0a83748fdaed12f14e27d1e6072b30a84359cace06f94d27bd6a208247ce1e9c'
+        default: 'd413c4b5cd2808731943c320e31442bc9b1df668d9ee185b47cc60deacf7612a'
       cmd_mode:
         description: 'ui_ar (عربي) | ui (ASCII) | intent | broadcast'
         required: false
@@ -170,6 +170,14 @@ jobs:
             expect_pkg: 'ai.max.agent.debug'
             expect_text: ''
 
+          # الطبقة العائمة: صور بس — محتاجة عين بشرية
+          - id: overlay
+            api: 34
+            mode: overlay
+            command: 'overlay'
+            expect_pkg: 'ai.max.agent.debug'
+            expect_text: ''
+
           # بيقرا شاشة «الفحص الذاتي» جوه ماكس نفسه.
           - id: selfcheck
             api: 34
@@ -213,8 +221,8 @@ jobs:
           emulator-boot-timeout: 900
           script: bash scripts/e2e.sh
 
-      - name: Commit failure screenshots as base64
-        if: failure()
+      - name: Commit screenshots as base64
+        if: always() && (failure() || matrix.id == 'overlay')
         run: |
           set -uo pipefail
           BR="evidence-${GITHUB_RUN_ID}-${{ matrix.id }}"
