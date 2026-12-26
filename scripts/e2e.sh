@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# سيناريو واحد على محاكي واحد: ينزّل ماكس، يثبته، يفعّل اللي محتاجه، يبعت أمر،
+# سيناريو واحد على محاكي واحد: ينزّل ماكس، يثبته، يفعّل اللي محتاجه، يبعت أمر عربي،
 # ويتأكد إن الفعل حصل فعلاً (مش إن التطبيق رد بكلام).
 # أي فشل بيطلع مع أدلة (screenshot + UI dump + dumpsys + logcat) في artifacts/.
 set -euo pipefail
@@ -7,22 +7,25 @@ set -euo pipefail
 : "${SCENARIO:?SCENARIO مش متحدد}"
 : "${API_LEVEL:?API_LEVEL مش متحدد}"
 : "${COMMAND:?COMMAND مش متحدد}"
-CMD_MODE="${CMD_MODE:-ui}"
+CMD_MODE="${CMD_MODE:-ui_ar}"
 MAX_PKG="${MAX_PKG:-}"            # فاضي = يكتشف لوحده (release أو debug)
 A11Y_CLASS="${A11Y_CLASS:-com.max.voicecontrol.service.MaxAccessibilityService}"
 MAIN_ACTIVITY="${MAIN_ACTIVITY:-ai.max.agent.ui.MainActivity}"
 MAIN_COMPONENT="${MAIN_COMPONENT:-}"
 EXPECT_PKG="${EXPECT_PKG:-}"
 EXPECT_TEXT="${EXPECT_TEXT:-}"
-SETTLE_SECONDS="${SETTLE_SECONDS:-30}"
+SETTLE_SECONDS="${SETTLE_SECONDS:-40}"
 INPUT_TAP="${INPUT_TAP:-540 1900}"
 SEND_TAP="${SEND_TAP:-980 1900}"
 REPO="${REPO:-Mohamed2820/max-android-v2}"
 ARTIFACT_NAME="${ARTIFACT_NAME:-max-apk}"
 APK_RUN_ID="${APK_RUN_ID:-}"
+APK_URL="${APK_URL:-}"
+APK_RELEASE_TAG="${APK_RELEASE_TAG:-}"
+ADBKB_URL="${ADBKB_URL:-https://raw.githubusercontent.com/senzhk/ADBKeyBoard/master/ADBKeyboard.apk}"
 
 OUT="artifacts/${SCENARIO}-api${API_LEVEL}"
-mkdir -p "$OUT"
+mkdir -p "$OUT" apk
 
 log()  { printf '\n[e2e] %s\n' "$*"; }
 warn() { printf '\n[e2e][warn] %s\n' "$*" >&2; }
@@ -87,19 +90,53 @@ pkg_matches() {
 
 # ---------- 0) تنزيل الـ APK ----------
 download_apk() {
-  if [ -z "${GH_TOKEN:-}" ]; then
-    fail "السيكرت MAX_READ_TOKEN مش موجود. لازم توكن fine-grained على $REPO بصلاحية Actions: read."
+  if [ -n "$APK_URL" ]; then
+    log "بننزل الـ APK من الرابط"
+    curl -fsSL -H "Authorization: Bearer ${GH_TOKEN:-}" -o apk/max.apk "$APK_URL" \
+      || fail "تنزيل الـ APK من الرابط فشل. لو الريبو private، الـ PAT لازم يكون فيه Contents: read."
+    return 0
   fi
-  local run_id
+  [ -n "${GH_TOKEN:-}" ] || fail "السيكرت MAX_READ_TOKEN مش موجود. لازم توكن fine-grained على $REPO بصلاحية Actions: read (وContents: read لو الـ APK على release)."
+
   if [ -n "$APK_RUN_ID" ]; then
-    run_id="$APK_RUN_ID"
-  else
-    run_id="$(gh api "repos/$REPO/actions/artifacts?name=$ARTIFACT_NAME&per_page=1" \
-                --jq '.artifacts[0].workflow_run.id // empty' || true)"
-    [ -n "$run_id" ] || fail "مفيش artifact اسمه '$ARTIFACT_NAME' في $REPO. اتأكد إن البناء بيرفعه، أو ابعت run id."
+    gh run download "$APK_RUN_ID" -R "$REPO" -n "$ARTIFACT_NAME" -D apk || fail "تنزيل الـ artifact فشل"
+    return 0
   fi
-  log "بننزل الـ APK من $REPO (run $run_id)"
+  # 1) آخر release فيه apk
+  if [ -n "$APK_RELEASE_TAG" ]; then
+    gh release download "$APK_RELEASE_TAG" -R "$REPO" -p '*.apk' -D apk 2>/dev/null && return 0
+  else
+    gh release download -R "$REPO" -p '*.apk' -D apk 2>/dev/null && return 0
+  fi
+  # 2) آخر artifact
+  local run_id
+  run_id="$(gh api "repos/$REPO/actions/artifacts?name=$ARTIFACT_NAME&per_page=1" \
+              --jq '.artifacts[0].workflow_run.id // empty' || true)"
+  [ -n "$run_id" ] || fail "مفيش release فيه apk ولا artifact اسمه '$ARTIFACT_NAME' في $REPO."
+  log "بننزل الـ artifact من run $run_id"
   gh run download "$run_id" -R "$REPO" -n "$ARTIFACT_NAME" -D apk || fail "تنزيل الـ artifact فشل"
+}
+
+# ---------- كتابة نص عربي ----------
+setup_ime() {
+  if adb shell ime list -s 2>/dev/null | grep -q 'adbkeyboard'; then return 0; fi
+  log "بنثبت ADBKeyboard عشان نقدر نكتب عربي (adb input text بياخد ASCII بس)"
+  curl -fsSL -o /tmp/adbkb.apk "$ADBKB_URL" || fail "تنزيل ADBKeyboard فشل"
+  adb install -r /tmp/adbkb.apk >/dev/null 2>&1 || fail "تثبيت ADBKeyboard فشل"
+  adb shell ime enable com.android.adbkeyboard/.AdbIME >/dev/null 2>&1 || true
+  adb shell ime set com.android.adbkeyboard/.AdbIME >/dev/null 2>&1 || fail "تفعيل ADBKeyboard فشل"
+}
+
+type_text() {
+  local text="$1" b64
+  if printf '%s' "$text" | LC_ALL=C grep -q '[^ -~]'; then
+    setup_ime
+    b64="$(printf '%s' "$text" | base64 -w0)"
+    adb shell am broadcast -a ADB_INPUT_B64 --es msg "$b64" 2>&1 | grep -q 'Broadcast completed' \
+      || fail "إرسال النص العربي عبر ADBKeyboard فشل"
+  else
+    adb shell input text "$(printf '%s' "$text" | tr ' ' '%s')"
+  fi
 }
 
 # ---------- 1) استنى الجهاز ----------
@@ -114,18 +151,20 @@ sdk="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
 log "المحاكي جاهز، SDK=$sdk (المطلوب $API_LEVEL)"
 [ "$sdk" = "$API_LEVEL" ] || warn "الـ SDK اللي قام ($sdk) مش المطلوب ($API_LEVEL)"
 
-# ---------- 2) الـ APK: موجود ولا ننزّله ----------
+# ---------- 2) الـ APK ----------
 if [ -z "${APK_PATH:-}" ]; then
   APK_PATH="$(find apk -name '*.apk' -type f 2>/dev/null | head -1 || true)"
 fi
-[ -n "${APK_PATH:-}" ] || { download_apk; APK_PATH="$(find apk -name '*.apk' -type f | head -1 || true)"; }
+if [ -z "${APK_PATH:-}" ]; then
+  download_apk
+  APK_PATH="$(find apk -name '*.apk' -type f | head -1 || true)"
+fi
 [ -n "${APK_PATH:-}" ] && [ -f "$APK_PATH" ] || fail "مفيش APK خالص"
 
-# الـ APK بتاع ماكس متبني arm64 بس. المحاكي هنا x86_64، فالتثبيت هيفشل.
 abis="$(unzip -l "$APK_PATH" 2>/dev/null | grep -oE 'lib/[^/]+/' | sort -u | tr '\n' ' ' || true)"
 log "الـ ABIs اللي في الـ APK: ${abis:-مفيش libs أصلًا (تطبيق Java/Kotlin خالص)}"
 if [ -n "$abis" ] && ! printf '%s' "$abis" | grep -q 'lib/x86_64/'; then
-  fail "الـ APK فيه $abis بس، مفيهوش x86_64 — مش هيثبت على المحاكي (INSTALL_FAILED_NO_MATCHING_ABIS). لازم build بيطلع x86_64 كمان: زوّد \"x86_64\" في abiFilters."
+  fail "الـ APK فيه $abis بس، مفيهوش x86_64 — مش هيثبت على المحاكي (INSTALL_FAILED_NO_MATCHING_ABIS)."
 fi
 
 # ---------- 3) تثبيت ماكس ----------
@@ -134,8 +173,7 @@ install_out="$(adb install -r -g "$APK_PATH" 2>&1)" || { printf '%s\n' "$install
 printf '%s\n' "$install_out" | grep -q 'Success' || { printf '%s\n' "$install_out" >&2; fail "adb install مارجعش Success"; }
 
 if [ -z "$MAX_PKG" ]; then
-  # debug build بياخد applicationIdSuffix .debug
-  for cand in ai.max.agent ai.max.agent.debug; do
+  for cand in ai.max.agent.debug ai.max.agent; do
     if adb shell pm list packages | grep -qx "package:$cand"; then MAX_PKG="$cand"; break; fi
   done
 fi
@@ -144,11 +182,18 @@ log "باكدج ماكس: $MAX_PKG"
 A11Y_SERVICE="$MAX_PKG/$A11Y_CLASS"
 [ -n "$MAIN_COMPONENT" ] || MAIN_COMPONENT="$MAX_PKG/$MAIN_ACTIVITY"
 
+# التطبيق المتوقع موجود على الصورة أصلًا؟ لو لأ، ده غلط في السيناريو مش فشل من ماكس.
+if [ -n "$EXPECT_PKG" ]; then
+  installed="$(adb shell pm list packages | sed 's/^package://' | tr -d '\r')"
+  found=0
+  IFS=',' read -ra cands <<< "$EXPECT_PKG"
+  for one in "${cands[@]}"; do printf '%s\n' "$installed" | grep -qx "$one" && found=1; done
+  [ "$found" -eq 1 ] || fail "مفيش أي تطبيق من ($EXPECT_PKG) على صورة المحاكي دي — السيناريو نفسه غلط، مش ماكس. شوف packages.txt."
+fi
+
 # ---------- 4) الصلاحيات الخاصة ----------
 log "بنظبط الصلاحيات الخاصة"
-# تسجيل الشاشة: من غير ده ماكس مش هيقدر يقرأ الشاشة (dialog الموافقة مش هيتضغط لوحده)
 adb shell appops set "$MAX_PKG" PROJECT_MEDIA allow || warn "appops PROJECT_MEDIA فشل"
-# مؤشر الماوس فوق التطبيقات التانية
 adb shell appops set "$MAX_PKG" SYSTEM_ALERT_WINDOW allow || warn "appops SYSTEM_ALERT_WINDOW فشل"
 adb shell pm grant "$MAX_PKG" android.permission.RECORD_AUDIO       2>/dev/null || true
 adb shell pm grant "$MAX_PKG" android.permission.POST_NOTIFICATIONS  2>/dev/null || true
@@ -166,21 +211,18 @@ fi
 # ---------- 6) افتح ماكس ----------
 log "بنفتح ماكس"
 adb shell monkey -p "$MAX_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-sleep 5
+sleep 6
 fg_pkg | grep -q "^$MAX_PKG$" || warn "ماكس مش في المقدمة بعد الفتح (اللي في المقدمة: $(fg_pkg || echo غير معروف))"
 
 # ---------- 7) ابعت الأمر ----------
 case "$CMD_MODE" in
-  ui)
-    # زي المستخدم بالظبط: يكتب في الخانة ويضغط إرسال.
-    # adb input text بياخد ASCII بس، فالأوامر في المصفوفة إنجليزي.
-    safe_cmd="$(printf '%s' "$COMMAND" | tr ' ' '%s' | LC_ALL=C tr -cd '\11\12\15\40-\176')"
+  ui_ar|ui)
     log "بندوس على خانة الكتابة ($INPUT_TAP)"
     adb shell input tap $INPUT_TAP
     sleep 1
-    log "بنكتب: $safe_cmd"
-    adb shell input text "$safe_cmd"
-    sleep 1
+    log "بنكتب: $COMMAND"
+    type_text "$COMMAND"
+    sleep 2
     log "بندوس إرسال ($SEND_TAP)"
     adb shell input tap $SEND_TAP
     ;;
@@ -197,7 +239,7 @@ case "$CMD_MODE" in
       || fail "الـ broadcast مارجعش completed — مفيش receiver مسجل للأكشن ده في ماكس"
     ;;
   *)
-    fail "CMD_MODE غير معروف: $CMD_MODE (المسموح ui | intent | broadcast)"
+    fail "CMD_MODE غير معروف: $CMD_MODE (المسموح ui_ar | ui | intent | broadcast)"
     ;;
 esac
 
@@ -214,7 +256,6 @@ log "التطبيق المتوقع بقى في المقدمة: $(fg_pkg)"
 
 # ---------- 9) تأكيد النص (لو محدد) ----------
 if [ -n "$EXPECT_TEXT" ]; then
-  # uiautomator بيفشل أحياناً أول محاولة (could not get idle state)، فبنعيد 3 مرات
   rm -f "$OUT/ui.xml"
   dumped=0
   for attempt in 1 2 3; do
@@ -224,7 +265,6 @@ if [ -n "$EXPECT_TEXT" ]; then
     sleep 3
   done
   [ "$dumped" -eq 1 ] || fail "uiautomator dump فشل 3 مرات"
-  # الـ dump بيكتب النص ب XML entities (مثلاً &amp;) فبنفكها قبل المقارنة
   plain="$(sed -e 's/&amp;/\&/g' -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e "s/&apos;/'/g" "$OUT/ui.xml")"
   if ! printf '%s' "$plain" | grep -qF "$EXPECT_TEXT"; then
     fail "الشاشة اللي اتفتحت مفيهاش النص '$EXPECT_TEXT' — يعني التطبيق اتفتح بس الفعل اللي بعده ماحصلش"
