@@ -355,6 +355,99 @@ PYEOF
   exit 0
 fi
 
+# ---------- 6.7) وضع الطبقة العائمة: نشوف الحبر والـ HUD بعيننا ----------
+# مش بيتقاس بالنصوص: صور قبل/بعد وبيتبعتوا كصور. رفض الصلاحية مش فشل، الكراش فشل.
+if [ "$CMD_MODE" = "overlay" ]; then
+  ui_dump() {
+    rm -f "$1"
+    for _ in 1 2 3; do
+      if adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 \
+         && adb pull /sdcard/ui.xml "$1" >/dev/null 2>&1 && [ -s "$1" ]; then return 0; fi
+      sleep 2
+    done
+    return 1
+  }
+  xml_texts() {
+    python3 - "$1" <<'PYEOF'
+import re,sys
+x=open(sys.argv[1],encoding='utf-8',errors='replace').read()
+seen=[]
+for m in re.finditer(r'(?:text|content-desc)="([^"]*)"', x):
+    v=m.group(1).replace('&amp;','&').strip()
+    if v and v not in seen: seen.append(v)
+print('\n'.join(seen))
+PYEOF
+  }
+  tap_text() {
+    python3 - "$1" "$2" "$3" <<'PYEOF'
+import re,sys
+x=open(sys.argv[1],encoding='utf-8',errors='replace').read()
+want=sys.argv[2]; mode=sys.argv[3]
+for m in re.finditer(r'<node[^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
+    txt=m.group(1).replace('&amp;','&').strip()
+    if (txt==want) if mode=='exact' else (want in txt):
+        x1,y1,x2,y2=map(int,m.groups()[1:]); print((x1+x2)//2,(y1+y2)//2); sys.exit(0)
+sys.exit(1)
+PYEOF
+  }
+  alive() {
+    adb shell pidof "$MAX_PKG" 2>/dev/null | tr -d '\r' | grep -q '[0-9]' && return 0
+    adb shell ps -A 2>/dev/null | grep -q "$MAX_PKG" && return 0
+    return 1
+  }
+
+  log "1) صلاحية الرسم فوق التطبيقات"
+  adb shell appops set "$MAX_PKG" SYSTEM_ALERT_WINDOW allow || warn "appops SYSTEM_ALERT_WINDOW فشل"
+
+  log "2) بندوّر على زرار بدء الجلسة"
+  ui_dump "$OUT/ov-1.xml" || fail "مش قادر أقرا شاشة ماكس"
+  xml_texts "$OUT/ov-1.xml" > "$OUT/ov-1.txt"
+  xy=""
+  hit=""
+  for cand in "ابدأ الجلسة" "بدء الجلسة" "ابدأ" "بدء" "شغّل" "تشغيل" "Start session"; do
+    xy="$(tap_text "$OUT/ov-1.xml" "$cand" exact || true)"
+    if [ -n "$xy" ]; then hit="$cand"; break; fi
+  done
+  if [ -z "$xy" ]; then
+    for cand in "ابدأ" "بدء" "شغّل" "تشغيل" "جلسة"; do
+      xy="$(tap_text "$OUT/ov-1.xml" "$cand" contains || true)"
+      if [ -n "$xy" ]; then hit="$cand (جزئي)"; break; fi
+    done
+  fi
+  [ -n "$xy" ] || fail "مالقيتش زرار بدء الجلسة. النصوص اللي على شاشة ماكس محفوظة في ov-1.txt — قولّي نص الزرار بالظبط."
+  log "3) بندوس «$hit»"
+  adb shell input tap $xy
+  sleep 3
+  adb exec-out screencap -p > "$OUT/overlay-1.png" 2>/dev/null || true
+  log "4) بنستنى 6 ثواني (الكبسولة بتبقى نقطة بعد 4)"
+  sleep 6
+  adb exec-out screencap -p > "$OUT/overlay-2.png" 2>/dev/null || true
+
+  if ! alive; then
+    adb logcat -d -b crash 2>/dev/null | tail -40 > "$OUT/crash.txt" || true
+    adb logcat -d -v time 2>/dev/null | grep -A20 "FATAL EXCEPTION" | tail -60 >> "$OUT/crash.txt" || true
+    fail "ماكس كرّش (أو اتقفل) عند بدء الجلسة. تفاصيل في crash.txt"
+  fi
+  log "5) ماكس لسه شغال"
+
+  ui_dump "$OUT/ov-2.xml" && xml_texts "$OUT/ov-2.xml" > "$OUT/ov-2.txt" || true
+  refusal="$(grep -E 'مش |محتاج|صلاحية|ميكروفون|اسمح|لازم' "$OUT/ov-2.txt" 2>/dev/null | head -5 | tr '\n' ' | ' || true)"
+  log "نص على الشاشة: ${refusal:-(مفيش سطر رفض واضح)}"
+
+  {
+    echo "### الطبقة العائمة (api $API_LEVEL)"
+    echo ""
+    echo "- الزرار: «$hit»"
+    echo "- ماكس شغال بعد 9 ثواني: أيوه"
+    echo "- نص على الشاشة: ${refusal:-مفيش}"
+    echo ""
+    echo "الصور: overlay-1.png (بعد 3 ثواني) · overlay-2.png (بعد 9 ثواني)"
+  } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  collect
+  log "PASS (overlay): الصورتين محفوظين — محتاجين عين بشرية"
+  exit 0
+fi
+
 # ---------- 7) ابعت الأمر ----------
 case "$CMD_MODE" in
   ui_ar|ui)
