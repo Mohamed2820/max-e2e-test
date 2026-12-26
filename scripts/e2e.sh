@@ -356,7 +356,9 @@ PYEOF
 fi
 
 # ---------- 6.7) وضع الطبقة العائمة: نشوف الحبر والـ HUD بعيننا ----------
-# مش بيتقاس بالنصوص: صور قبل/بعد وبيتبعتوا كصور. رفض الصلاحية مش فشل، الكراش فشل.
+# النصوص من الكود: الزرار «ابدأ» وهو واقف و«قفّل» وهو شغال، في شريط الإدخال في شاشة الشات.
+# الرفض بيطلع سطر تحت شريط الإدخال، بالترتيب: خدمة الوصول → الرسم فوق التطبيقات → الميكروفون → نافذة الحالة.
+# على تسطيب جديد التلات صلاحيات ناقصة، فلو واحد ناقص الجلسة مش هتبدأ — وده سلوك صح مش فشل.
 if [ "$CMD_MODE" = "overlay" ]; then
   ui_dump() {
     rm -f "$1"
@@ -379,13 +381,11 @@ print('\n'.join(seen))
 PYEOF
   }
   tap_text() {
-    python3 - "$1" "$2" "$3" <<'PYEOF'
+    python3 - "$1" "$2" <<'PYEOF'
 import re,sys
-x=open(sys.argv[1],encoding='utf-8',errors='replace').read()
-want=sys.argv[2]; mode=sys.argv[3]
+x=open(sys.argv[1],encoding='utf-8',errors='replace').read(); want=sys.argv[2]
 for m in re.finditer(r'<node[^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
-    txt=m.group(1).replace('&amp;','&').strip()
-    if (txt==want) if mode=='exact' else (want in txt):
+    if m.group(1).replace('&amp;','&').strip()==want:
         x1,y1,x2,y2=map(int,m.groups()[1:]); print((x1+x2)//2,(y1+y2)//2); sys.exit(0)
 sys.exit(1)
 PYEOF
@@ -396,32 +396,33 @@ PYEOF
     return 1
   }
 
-  log "1) صلاحية الرسم فوق التطبيقات"
+  log "1) التلات صلاحيات: خدمة الوصول + الرسم فوق التطبيقات + الميكروفون"
+  adb shell settings put secure accessibility_enabled 1
+  adb shell settings put secure enabled_accessibility_services "$A11Y_SERVICE"
   adb shell appops set "$MAX_PKG" SYSTEM_ALERT_WINDOW allow || warn "appops SYSTEM_ALERT_WINDOW فشل"
+  adb shell pm grant "$MAX_PKG" android.permission.RECORD_AUDIO 2>/dev/null || true
+  sleep 1
+  a11y_ok="$(adb shell settings get secure enabled_accessibility_services | grep -c "$A11Y_SERVICE" || true)"
+  ov_ok="$(adb shell appops get "$MAX_PKG" SYSTEM_ALERT_WINDOW 2>/dev/null | grep -c allow || true)"
+  mic_ok="$(adb shell dumpsys package "$MAX_PKG" 2>/dev/null | grep -c 'RECORD_AUDIO: granted' || true)"
+  log "a11y=$a11y_ok overlay=$ov_ok mic=$mic_ok"
 
-  log "2) بندوّر على زرار بدء الجلسة"
+  log "2) بندوّر على «ابدأ» في شريط الإدخال"
   ui_dump "$OUT/ov-1.xml" || fail "مش قادر أقرا شاشة ماكس"
   xml_texts "$OUT/ov-1.xml" > "$OUT/ov-1.txt"
-  xy=""
-  hit=""
-  for cand in "ابدأ الجلسة" "بدء الجلسة" "ابدأ" "بدء" "شغّل" "تشغيل" "Start session"; do
-    xy="$(tap_text "$OUT/ov-1.xml" "$cand" exact || true)"
-    if [ -n "$xy" ]; then hit="$cand"; break; fi
-  done
+  xy="$(tap_text "$OUT/ov-1.xml" "ابدأ" || true)"
   if [ -z "$xy" ]; then
-    for cand in "ابدأ" "بدء" "شغّل" "تشغيل" "جلسة"; do
-      xy="$(tap_text "$OUT/ov-1.xml" "$cand" contains || true)"
-      if [ -n "$xy" ]; then hit="$cand (جزئي)"; break; fi
-    done
+    fail "مالقيتش زرار «ابدأ» على شاشة ماكس. النصوص كلها محفوظة في ov-1.txt"
   fi
-  [ -n "$xy" ] || fail "مالقيتش زرار بدء الجلسة. النصوص اللي على شاشة ماكس محفوظة في ov-1.txt — قولّي نص الزرار بالظبط."
-  log "3) بندوس «$hit»"
+  log "3) بندوس «ابدأ»"
   adb shell input tap $xy
   sleep 3
   adb exec-out screencap -p > "$OUT/overlay-1.png" 2>/dev/null || true
+  ui_dump "$OUT/ov-2.xml" && xml_texts "$OUT/ov-2.xml" > "$OUT/ov-2.txt" || true
   log "4) بنستنى 6 ثواني (الكبسولة بتبقى نقطة بعد 4)"
   sleep 6
   adb exec-out screencap -p > "$OUT/overlay-2.png" 2>/dev/null || true
+  ui_dump "$OUT/ov-3.xml" && xml_texts "$OUT/ov-3.xml" > "$OUT/ov-3.txt" || true
 
   if ! alive; then
     adb logcat -d -b crash 2>/dev/null | tail -40 > "$OUT/crash.txt" || true
@@ -430,16 +431,27 @@ PYEOF
   fi
   log "5) ماكس لسه شغال"
 
-  ui_dump "$OUT/ov-2.xml" && xml_texts "$OUT/ov-2.xml" > "$OUT/ov-2.txt" || true
-  refusal="$(grep -E 'مش |محتاج|صلاحية|ميكروفون|اسمح|لازم' "$OUT/ov-2.txt" 2>/dev/null | head -5 | tr '\n' ' | ' || true)"
-  log "نص على الشاشة: ${refusal:-(مفيش سطر رفض واضح)}"
+  # سطر الرفض: أول واحد بالترتيب اللي في الكود
+  refusal="(مفيش سطر رفض)"
+  for pat in "خدمة الوصول مقفولة" "الرسم فوق التطبيقات مقفول" "الميكروفون مش مسموح" "مش قادر أفتح نافذة الحالة"; do
+    if grep -qF "$pat" "$OUT/ov-2.txt" 2>/dev/null || grep -qF "$pat" "$OUT/ov-3.txt" 2>/dev/null; then
+      refusal="$pat"; break
+    fi
+  done
+  capsule="مش موجود"
+  grep -qF "بيسمع" "$OUT/ov-2.txt" 2>/dev/null && capsule="موجود (بيسمع… اتكلم)"
+  closed="$(grep -cx "قفّل" "$OUT/ov-2.txt" 2>/dev/null || true)"
+  log "الرفض: $refusal | الكبسولة: $capsule | «قفّل»=$closed"
 
   {
     echo "### الطبقة العائمة (api $API_LEVEL)"
     echo ""
-    echo "- الزرار: «$hit»"
+    echo "- الصلاحيات: a11y=$a11y_ok · overlay=$ov_ok · mic=$mic_ok"
+    echo "- الزرار: «ابدأ» اتلقى واتداس"
     echo "- ماكس شغال بعد 9 ثواني: أيوه"
-    echo "- نص على الشاشة: ${refusal:-مفيش}"
+    echo "- الكبسولة «بيسمع… اتكلم»: $capsule"
+    echo "- الزرار بقى «قفّل»: $closed"
+    echo "- أول سطر رفض: $refusal"
     echo ""
     echo "الصور: overlay-1.png (بعد 3 ثواني) · overlay-2.png (بعد 9 ثواني)"
   } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
