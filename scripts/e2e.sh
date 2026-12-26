@@ -330,7 +330,16 @@ PYEOF
     log "6) مفيش زرار «اختبر المحرك» على الشاشة — بنسجّل ده وبنكمل"
   fi
   log "نتيجة المحرك: $engine_line"
+  # سطر «بيفكر»: لو ظهر، يبقى مسار التفكير في الموديل شغال
+  if grep -q 'بيفكر\|بفكر\|أفكر' "$OUT/sc-4.txt" 2>/dev/null || grep -q 'بيفكر\|بفكر\|أفكر' "$OUT/sc-5.txt" 2>/dev/null; then
+    think="موجود"
+  else
+    think="مش موجود"
+  fi
+  log "سطر التفكير: $think"
   {
+    echo ""
+    echo "**سطر «بيفكر»:** $think"
     echo ""
     echo "**المحرك:** $engine_line"
     echo ""
