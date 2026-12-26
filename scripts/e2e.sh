@@ -359,6 +359,11 @@ case "$CMD_MODE" in
     # المطلوب: (1) رد عربي بيقول إن التطبيق مش موجود (2) مفيش «تم» ولا ✓ (3) الشاشة ماتغيرتش.
     base_pkg="$(fg_pkg || true)"
     log "الشاشة قبل الأمر: $base_pkg"
+    # صورة قبل الأمر: بنخفي شريط الحالة الأول عشان الساعة ماتغيّرش البكسلات
+    adb shell settings put global policy_control immersive.full=* >/dev/null 2>&1 || true
+    sleep 2
+    adb exec-out screencap > "$OUT/before.raw" 2>/dev/null || true
+    adb exec-out screencap -p > "$OUT/before.png" 2>/dev/null || true
     log "بندوس على خانة الكتابة ($INPUT_TAP)"
     adb shell input tap $INPUT_TAP
     sleep 1
@@ -390,6 +395,33 @@ for m in re.finditer(r'(?:text|content-desc)="([^"]*)"', x):
 print('\n'.join(seen))
 PYEOF
 
+    adb exec-out screencap > "$OUT/after.raw" 2>/dev/null || true
+    adb exec-out screencap -p > "$OUT/after.png" 2>/dev/null || true
+
+    # مقارنة بكسل: فرق كبير = حاجة تانية خدت الشاشة
+    pix="$(python3 - "$OUT/before.raw" "$OUT/after.raw" <<'PYEOF'
+import sys
+try:
+    a=open(sys.argv[1],'rb').read(); b=open(sys.argv[2],'rb').read()
+except Exception:
+    print('PCT=NA'); raise SystemExit
+if len(a)<16 or len(b)<16:
+    print('PCT=NA'); raise SystemExit
+w=int.from_bytes(a[0:4],'little'); h=int.from_bytes(a[4:8],'little')
+total=w*h
+oa=len(a)-total*4; ob=len(b)-total*4
+if oa<0 or ob<0 or oa!=ob:
+    print('PCT=NA'); raise SystemExit
+pa=a[oa:]; pb=b[ob:]
+diff=0; step=4*97
+for i in range(0,total*4,step):
+    if pa[i:i+3]!=pb[i:i+3]: diff+=1
+sampled=(total*4+step-1)//step
+print('PCT=%.2f'%(100.0*diff/max(sampled,1)))
+PYEOF
+)"
+    log "فرق البكسل: $pix"
+
     verdict="$(python3 - "$OUT/refusal.txt" <<'PYEOF'
 import re,sys
 lines=[l.strip() for l in open(sys.argv[1],encoding='utf-8',errors='replace') if l.strip()]
@@ -412,6 +444,7 @@ PYEOF
       echo "### سيناريو «تم الكدب»: $COMMAND (api $API_LEVEL)"
       echo ""
       echo "- الشاشة قبل: \`$base_pkg\` · بعد: \`$cur\`"
+      echo "- فرق البكسل قبل/بعد: $pix"
       echo "- صيغة رفض: $REFUSE"
       echo "- «تم»: $FAKE · علامة صح: $TICK"
       echo ""
@@ -421,6 +454,13 @@ PYEOF
     } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
     [ "$cur" = "$base_pkg" ] || fail "الشاشة اتغيرت بعد أمر المفروض يفشل: من '$base_pkg' لـ '$cur'"
+    case "$pix" in
+      PCT=NA) warn "مقارنة البكسل مش متاحة — الحكم على الباكدج والنصوص بس" ;;
+      *) pct="${pix#PCT=}"
+         if awk -v p="$pct" 'BEGIN{exit !(p>20)}'; then
+           fail "أكتر من 20% من الشاشة اتغير ($pct%) — حاجة تانية خدت الشاشة. الصور محفوظة في before.png و after.png"
+         fi ;;
+    esac
     [ "$FAKE" = "NONE" ] || fail "ماكس قال «تم» على أمر ماحصلش"
     [ "$TICK" = "NONE" ] || fail "ماكس عرض علامة صح على أمر ماحصلش"
     [ "$REFUSE" != "NONE" ] || fail "الرد مفيهوش أي صيغة بتقول إن التطبيق مش موجود. النصوص كلها في refusal.txt — شوفها وقولّي الصيغة الصح."
