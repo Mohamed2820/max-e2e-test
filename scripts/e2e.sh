@@ -33,6 +33,7 @@ warn() { printf '\n[e2e][warn] %s\n' "$*" >&2; }
 # ---------- أدلة ----------
 collect() {
   adb exec-out screencap -p > "$OUT/screen.png" 2>/dev/null || true
+  cp -f "$OUT/screen.png" "$OUT/after.png" 2>/dev/null || true
   if adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; then
     adb pull /sdcard/ui.xml "$OUT/ui.xml" >/dev/null 2>&1 || true
   fi
@@ -222,6 +223,9 @@ log "بنفتح ماكس"
 adb shell monkey -p "$MAX_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
 sleep 6
 fg_pkg | grep -q "^$MAX_PKG$" || warn "ماكس مش في المقدمة بعد الفتح (اللي في المقدمة: $(fg_pkg || echo غير معروف))"
+
+# صورة «قبل» لكل سيناريو — أدلة للمراجعة البشرية
+adb exec-out screencap -p > "$OUT/before.png" 2>/dev/null || true
 
 # ---------- 6.5) وضع الفحص الذاتي: نقرا شاشة «الفحص الذاتي» جوه ماكس ----------
 # الخطوات من اللي بيبني التطبيق، مش تخمين:
