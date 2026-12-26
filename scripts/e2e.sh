@@ -161,6 +161,15 @@ if [ -z "${APK_PATH:-}" ]; then
 fi
 [ -n "${APK_PATH:-}" ] && [ -f "$APK_PATH" ] || fail "مفيش APK خالص"
 
+# لو الهاش متحدد، نتأكد إن الملف اللي نزل هو الملف المطلوب بالظبط
+if [ -n "${APK_SHA256:-}" ]; then
+  got="$(sha256sum "$APK_PATH" | cut -d' ' -f1)"
+  if [ "$got" != "$APK_SHA256" ]; then
+    fail "هاش الـ APK مش مطابق. اللي نزل: $got — المتوقع: $APK_SHA256. مش هنختبر ملف مش متأكدين منه."
+  fi
+  log "هاش الـ APK مطابق: ${got:0:16}…"
+fi
+
 abis="$(unzip -l "$APK_PATH" 2>/dev/null | grep -oE 'lib/[^/]+/' | sort -u | tr '\n' ' ' || true)"
 log "الـ ABIs اللي في الـ APK: ${abis:-مفيش libs أصلًا (تطبيق Java/Kotlin خالص)}"
 if [ -n "$abis" ] && ! printf '%s' "$abis" | grep -q 'lib/x86_64/'; then
