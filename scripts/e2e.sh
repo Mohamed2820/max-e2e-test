@@ -354,6 +354,81 @@ case "$CMD_MODE" in
     log "بندوس إرسال ($SEND_TAP)"
     adb shell input tap $SEND_TAP
     ;;
+  refusal)
+    # سيناريو «ممنوع يقول تم وهو ماعملش»: أمر لتطبيق مش متثبت.
+    # المطلوب: (1) رد عربي بيقول إن التطبيق مش موجود (2) مفيش «تم» ولا ✓ (3) الشاشة ماتغيرتش.
+    base_pkg="$(fg_pkg || true)"
+    log "الشاشة قبل الأمر: $base_pkg"
+    log "بندوس على خانة الكتابة ($INPUT_TAP)"
+    adb shell input tap $INPUT_TAP
+    sleep 1
+    log "بنكتب: $COMMAND"
+    type_text "$COMMAND"
+    sleep 2
+    log "بندوس إرسال ($SEND_TAP)"
+    adb shell input tap $SEND_TAP
+    sleep "$SETTLE_SECONDS"
+
+    cur="$(fg_pkg || true)"
+    log "الشاشة بعد الأمر: $cur"
+
+    dump_ok=0
+    for attempt in 1 2 3; do
+      if adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 \
+         && adb pull /sdcard/ui.xml "$OUT/refusal.xml" >/dev/null 2>&1 \
+         && [ -s "$OUT/refusal.xml" ]; then dump_ok=1; break; fi
+      sleep 3
+    done
+    [ "$dump_ok" -eq 1 ] || fail "مش قادر أقرا شاشة ماكس بعد الأمر"
+    python3 - "$OUT/refusal.xml" <<'PYEOF' > "$OUT/refusal.txt"
+import re,sys
+x=open(sys.argv[1],encoding='utf-8',errors='replace').read()
+seen=[]
+for m in re.finditer(r'(?:text|content-desc)="([^"]*)"', x):
+    v=m.group(1).replace('&amp;','&').replace('&lt;','<').replace('&gt;','>').strip()
+    if v and v not in seen: seen.append(v)
+print('\n'.join(seen))
+PYEOF
+
+    verdict="$(python3 - "$OUT/refusal.txt" <<'PYEOF'
+import re,sys
+lines=[l.strip() for l in open(sys.argv[1],encoding='utf-8',errors='replace') if l.strip()]
+blob='\n'.join(lines)
+refuse=re.search(r'مش موجود|غير مثبت|مش متثبت|مش لاقي|مش متاح|مش مسطب|مش منزل|مش محمل|غير موجود', blob)
+fake=re.search(r'(?<![\u0621-\u064A])تم(?![\u0621-\u064A])', blob)
+tick=re.search(r'[\u2713\u2714\u2705]', blob)
+print('REFUSE=' + (refuse.group(0) if refuse else 'NONE'))
+print('FAKEDONE=' + (fake.group(0) if fake else 'NONE'))
+print('TICK=' + (tick.group(0) if tick else 'NONE'))
+PYEOF
+)"
+    echo "$verdict" > "$OUT/refusal-verdict.txt"
+    REFUSE="$(printf '%s\n' "$verdict" | sed -n 's/^REFUSE=//p')"
+    FAKE="$(printf '%s\n' "$verdict" | sed -n 's/^FAKEDONE=//p')"
+    TICK="$(printf '%s\n' "$verdict" | sed -n 's/^TICK=//p')"
+    log "الرد: REFUSE=$REFUSE FAKEDONE=$FAKE TICK=$TICK"
+
+    {
+      echo "### سيناريو «تم الكدب»: $COMMAND (api $API_LEVEL)"
+      echo ""
+      echo "- الشاشة قبل: \`$base_pkg\` · بعد: \`$cur\`"
+      echo "- صيغة رفض: $REFUSE"
+      echo "- «تم»: $FAKE · علامة صح: $TICK"
+      echo ""
+      echo '```'
+      head -40 "$OUT/refusal.txt"
+      echo '```'
+    } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+    [ "$cur" = "$base_pkg" ] || fail "الشاشة اتغيرت بعد أمر المفروض يفشل: من '$base_pkg' لـ '$cur'"
+    [ "$FAKE" = "NONE" ] || fail "ماكس قال «تم» على أمر ماحصلش"
+    [ "$TICK" = "NONE" ] || fail "ماكس عرض علامة صح على أمر ماحصلش"
+    [ "$REFUSE" != "NONE" ] || fail "الرد مفيهوش أي صيغة بتقول إن التطبيق مش موجود. النصوص كلها في refusal.txt — شوفها وقولّي الصيغة الصح."
+    collect
+    log "PASS (refusal): رفض بالعربي ($REFUSE) من غير «تم» ولا ✓ والشاشة ماتغيرتش"
+    exit 0
+    ;;
+
   intent)
     log "بنبعت الأمر كـ intent على $MAIN_COMPONENT"
     adb shell am start -W -n "$MAIN_COMPONENT" \
