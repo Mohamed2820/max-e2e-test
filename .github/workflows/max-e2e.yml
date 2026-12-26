@@ -13,7 +13,7 @@ on:
       apk_url:
         description: 'رابط APK مباشر (release asset). سيبه فاضي = يدوّر على آخر release أو artifact'
         required: false
-        default: 'https://github.com/Mohamed2820/max-android-v2/releases/download/ci-20261227-0111/max-debug-ci-20261227-0111.apk'
+        default: 'https://github.com/Mohamed2820/max-android-v2/releases/download/ci-20261227-0121/max-debug-ci-20261227-0121.apk'
       apk_run_id:
         description: 'run id في max-android-v2 فيه artifact اسمه max-apk (بديل عن apk_url)'
         required: false
@@ -21,7 +21,7 @@ on:
       apk_sha256:
         description: 'sha256 للـ APK (سيبه فاضي لتخطي التحقق)'
         required: false
-        default: '07f288bb27e79e834f68f398ddc72c9b47fbe2220167f3b805e976e1d875d980'
+        default: '0a83748fdaed12f14e27d1e6072b30a84359cace06f94d27bd6a208247ce1e9c'
       cmd_mode:
         description: 'ui_ar (عربي) | ui (ASCII) | intent | broadcast'
         required: false
